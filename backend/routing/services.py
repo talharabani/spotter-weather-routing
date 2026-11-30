@@ -53,8 +53,11 @@ def haversine_miles(lat1, lon1, lat2, lon2):
     return 2 * EARTH_RADIUS_MILES * math.asin(math.sqrt(a))
 
 
-def geocode(place):
-    """Geocode a free-text place name. Returns (lat, lon, display_name)."""
+OPEN_METEO_GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
+
+
+def _geocode_nominatim(place):
+    """Geocode via Nominatim (OpenStreetMap). Returns (lat, lon, display_name)."""
     resp = requests.get(
         NOMINATIM_URL,
         params={"q": place, "format": "json", "limit": 1},
@@ -67,6 +70,38 @@ def geocode(place):
         raise ValueError(f"Could not find a location for: {place!r}")
     r = results[0]
     return float(r["lat"]), float(r["lon"]), r.get("display_name", place)
+
+
+def _geocode_open_meteo(place):
+    """Geocode via Open-Meteo's free geocoding API (no key).
+
+    Fallback when Nominatim refuses the request — its usage policy blocks
+    some shared datacenter egress IPs (e.g. Render's free tier), which
+    surfaces as a non-JSON error page instead of a result.
+    """
+    resp = requests.get(
+        OPEN_METEO_GEOCODE_URL,
+        params={"name": place, "count": 1, "language": "en", "format": "json"},
+        timeout=15,
+    )
+    resp.raise_for_status()
+    results = resp.json().get("results") or []
+    if not results:
+        raise ValueError(f"Could not find a location for: {place!r}")
+    r = results[0]
+    return float(r["latitude"]), float(r["longitude"]), r.get("name", place)
+
+
+def geocode(place):
+    """Geocode a free-text place name. Returns (lat, lon, display_name).
+
+    Tries Nominatim first, falls back to Open-Meteo geocoding on any
+    failure so one provider's outage never breaks route planning.
+    """
+    try:
+        return _geocode_nominatim(place)
+    except Exception:
+        return _geocode_open_meteo(place)
 
 
 def get_routes(origin, destination):
